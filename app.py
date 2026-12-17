@@ -108,6 +108,7 @@ class App:
             t0 = time.perf_counter()
             self.corrector = Corrector(paths.res("data"), engine=cfg["engine"],
                                        modes=cfg["modes"], user_words=words)
+            self.corrector.british = bool(cfg.get("british_spelling", False))
             if cfg["slm"]["enabled"]:
                 # Load before the hooks go in: torch's import can hold the GIL long
                 # enough that Windows would silently drop a keyboard hook.
@@ -180,6 +181,7 @@ class App:
         self._apply_lists(cfg)
         self.detector.cfg = SmashConfig.from_dict(cfg["smash"])
         if self.corrector:
+            self.corrector.british = bool(cfg.get("british_spelling", False))
             for mode, over in cfg["modes"].items():
                 self.corrector.modes.setdefault(mode, {}).update(over)
             if cfg["slm"]["enabled"] and self.corrector.slm is None:
@@ -786,7 +788,8 @@ class App:
         c = self.cfg
         mode = "CALIBRATE (logging bursts only)" if self.calibrate else ("DRY-RUN" if self.dry_run else "live")
         self.log(f"SmashFix running [{mode}] smash={'on' if c['smash_enabled'] else 'off'} "
-                 f"auto={'on' if c['auto_correct'] else 'off'} | fix: {c['hotkeys']['fix']} | "
+                 f"auto={'on' if c['auto_correct'] else 'off'} "
+                 f"spelling={'british' if c.get('british_spelling') else 'american'} | fix: {c['hotkeys']['fix']} | "
                  f"pause: {c['hotkeys']['toggle']} | Ctrl+C here to quit")
         self.emit("ready")
         msg = wt.MSG()

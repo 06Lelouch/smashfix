@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Force build | Out-Null
     --add-data "build\config.json;." `
     --add-data "user_words.txt;." `
     --add-data "$model;models\SmolLM2-135M" `
+    --hidden-import pystray._win32 `
     --collect-submodules transformers.models.llama `
     --collect-submodules transformers.models.gpt2 `
     --recursive-copy-metadata transformers `

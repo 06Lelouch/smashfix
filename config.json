@@ -1,6 +1,7 @@
 {
   "smash_enabled": true,
   "auto_correct": true,
+  "british_spelling": false,
   "dry_run": false,
   "debug": false,
   "sounds": true,

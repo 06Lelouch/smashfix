@@ -1,6 +1,8 @@
 """SmashCat - a desktop cat that runs SmashFix.
 
 Left-drag: move it.  Double-click: pause/resume.  Right-click: menu.
+Tray icon (notification area): left-click shows / hides the cat, right-click is
+the same menu; with the cat hidden, SmashCat runs from the tray alone.
 The cat is only an icon: everything happens in your text box. It smashes its
 keyboard when you smash yours, smiles when it fixed or learned something,
 waves when there was nothing to do, and dozes while paused. Details go to
@@ -43,6 +45,11 @@ from PIL import Image, ImageTk  # noqa: E402
 import paths  # noqa: E402
 import winio as W  # noqa: E402
 from app import App, load_config, save_config  # noqa: E402
+
+try:
+    import pystray  # noqa: E402  tray icon (notification area)
+except Exception:  # missing: no tray, and the cat can't be hidden
+    pystray = None
 
 APP_NAME = "SmashCat"
 KEY = "#ff00fe"  # colour-keyed transparent
@@ -126,9 +133,12 @@ class CatUI:
         self.state, self.state_until = "wave", time.monotonic() + 30
         self.next_blink = time.monotonic() + 4
         self.last_ext = None
-        self.hidden = False
+        self.hidden = False  # out of the way of a full-screen app
+        self.tucked = bool(self.cfg["ui"].get("tucked", False))  # user hid the cat: tray icon only
         self.settings_win = None
         self.seen = []
+        self.ui_jobs = queue.Queue()  # tray clicks arrive on the tray's thread; Tk runs them here
+        self.tray = None
 
         root = self.root = tk.Tk()
         root.withdraw()
@@ -160,11 +170,21 @@ class CatUI:
         m = self.menu = tk.Menu(root, tearoff=0)
         m.add_command(label="Pause", command=self.toggle_pause)
         m.add_command(label="Fix text box now", command=self.fix_now)
+        self.auto_var = tk.BooleanVar(value=self.cfg["auto_correct"])
+        m.add_checkbutton(label="Auto-correct while typing", variable=self.auto_var, command=self.toggle_auto)
         m.add_separator()
         m.add_command(label="Settings...", command=self.open_settings)
         m.add_command(label="Open log", command=lambda: self._open(paths.user("smashfix.log")))
+        self._start_tray()
+        if self.tray:
+            m.add_command(label="Hide cat (keep in tray)", command=self.toggle_tucked)
         m.add_separator()
         m.add_command(label="Close", command=self.close)
+        if self.tucked:
+            if self.tray:
+                root.withdraw()
+            else:
+                self.tucked = False  # no tray to come back from: never hide the cat
 
         threading.Thread(target=self._engine, daemon=True).start()
         root.after(40, self._poll)
@@ -249,6 +269,11 @@ class CatUI:
                 self._on_event(kind, info)
         except queue.Empty:
             pass
+        try:
+            while not self.destroyed:
+                self.ui_jobs.get_nowait()()
+        except queue.Empty:
+            pass
         if not self.destroyed:
             self._tick()
             self.root.after(40, self._poll)
@@ -258,6 +283,7 @@ class CatUI:
         if kind == "ready":
             self.ready = True
             self.set_state("wave", 1.8)
+            self._tray_refresh()
         elif kind == "smash":
             self.set_state("smash", 4.0)  # until the result arrives
         elif kind == "fixed":
@@ -269,6 +295,7 @@ class CatUI:
         elif kind == "enabled":
             self.paused = not info["on"]
             self.root.attributes("-alpha", 0.55 if self.paused else 1.0)
+            self._tray_refresh()
         elif kind == "calibrate":
             self.set_state("smash", 0.6)
         elif kind == "fatal":
@@ -289,10 +316,12 @@ class CatUI:
         ours = {self.hwnd}
         if self.settings_win is not None and self.settings_win.winfo_exists():
             ours.add(int(self.settings_win.wm_frame(), 16))
-        if fg and fg not in ours:
+        if fg and fg not in ours and not W.is_shell_or_own(fg):  # not the taskbar / tray menu
             self.last_ext = fg
             full = W.is_fullscreen(fg)  # games / F11: get out of the way
-            if full and not self.hidden:
+            if self.tucked:
+                pass  # the cat is hidden in the tray anyway
+            elif full and not self.hidden:
                 user32.ShowWindow(self.hwnd, 0)
                 self.hidden = True
             elif not full and self.hidden:
@@ -327,6 +356,7 @@ class CatUI:
         m.entryconfigure(0, label="Resume" if self.paused else "Pause",
                          state="normal" if self.ready else "disabled")
         m.entryconfigure(1, state="normal" if self.ready and not self.calibrate else "disabled")
+        self.auto_var.set(self.cfg["auto_correct"])
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
@@ -335,6 +365,98 @@ class CatUI:
     def toggle_pause(self):
         if self.app and self.ready:
             self.app.set_enabled(not self.app.enabled)
+        if not (self.settings_win and self.settings_win.winfo_exists()):
+            self.root.after(60, self._restore_focus)
+
+    # ------------------------------------------------------------------ tray
+    def _start_tray(self):
+        """Tray icon in the notification area (Windows puts new ones under the ^
+        hidden icons). Left-click shows / hides the cat; right-click is the menu."""
+        if pystray is None:
+            return
+        try:
+            img = Image.open(paths.res("assets", "cat.ico"))
+            try:
+                img.size = max(img.ico.sizes())  # biggest frame of the .ico
+            except Exception:
+                pass
+            self.tray_img = img.convert("RGBA")
+            a = np.array(self.tray_img)
+            a[..., 3] = (a[..., 3] * 0.4).astype(np.uint8)  # faded while paused
+            self.tray_img_paused = Image.fromarray(a)
+            item, ui = pystray.MenuItem, self._ui
+            menu = pystray.Menu(
+                item(lambda i: "Show cat" if self.tucked else "Hide cat", ui(self.toggle_tucked), default=True),
+                item(lambda i: "Resume" if self.paused else "Pause", ui(self.toggle_pause),
+                     enabled=lambda i: self.ready),
+                item("Fix text box now", ui(self.fix_now), enabled=lambda i: self.ready and not self.calibrate),
+                item("Auto-correct while typing", ui(self._tray_toggle_auto),
+                     checked=lambda i: bool(self.cfg["auto_correct"])),
+                pystray.Menu.SEPARATOR,
+                item("Settings...", ui(self.open_settings)),
+                item("Open log", ui(lambda: self._open(paths.user("smashfix.log")))),
+                pystray.Menu.SEPARATOR,
+                item("Close", ui(self.close)),
+            )
+            self.tray = pystray.Icon(APP_NAME, self.tray_img, APP_NAME, menu)
+            threading.Thread(target=self.tray.run, daemon=True).start()
+        except Exception:
+            self.tray = None
+            self._tk_error(*sys.exc_info())
+
+    def _ui(self, fn):
+        """A tray callback: queue fn for the Tk thread (Tk is not thread-safe)."""
+        return lambda: self.ui_jobs.put(fn)
+
+    def _tray_refresh(self):
+        if not self.tray:
+            return
+        try:
+            self.tray.icon = self.tray_img_paused if self.paused else self.tray_img
+            self.tray.title = f"{APP_NAME} (paused)" if self.paused else APP_NAME
+            self.tray.update_menu()
+        except Exception:
+            pass
+
+    def toggle_tucked(self):
+        """Hide the cat (SmashCat keeps running from the tray icon) or bring it back."""
+        if not self.tray:
+            return
+        self.tucked = not self.tucked
+        self.cfg["ui"]["tucked"] = self.tucked
+        self._save_cfg()
+        if self.tucked:
+            self.hidden = False
+            self.root.withdraw()
+            try:
+                self.tray.notify("SmashCat is still running. Click the cat in the tray "
+                                 "(under ^ hidden icons) to bring it back.", APP_NAME)
+            except Exception:
+                pass
+        else:
+            self.root.deiconify()
+            self.root.attributes("-topmost", True)
+            self._toolwindow()
+        sv = getattr(self, "settings_vars", None)
+        if sv and self.settings_win is not None and self.settings_win.winfo_exists():
+            sv["show_cat"].set(not self.tucked)
+        self._tray_refresh()
+
+    def _tray_toggle_auto(self):
+        self.auto_var.set(not self.cfg["auto_correct"])
+        self.toggle_auto()
+
+    def toggle_auto(self):
+        on = self.auto_var.get()
+        self.cfg["auto_correct"] = on
+        self._save_cfg()
+        if self.app:
+            self.app.apply_settings(self.cfg)
+            self.app.log(f"auto-correct {'on' if on else 'off'}")
+        sv = getattr(self, "settings_vars", None)  # keep an open Settings window in step
+        if sv and self.settings_win is not None and self.settings_win.winfo_exists():
+            sv["auto"].set(on)
+        self.set_state("happy" if on else "wave", 1.0)
         if not (self.settings_win and self.settings_win.winfo_exists()):
             self.root.after(60, self._restore_focus)
 
@@ -362,6 +484,12 @@ class CatUI:
         if self.selftest:
             with open(paths.user("selftest.txt"), "w", encoding="utf-8") as f:
                 f.write(("ok " if "ready" in self.seen else "FAIL ") + " ".join(self.seen) + "\n")
+        if self.tray:
+            try:  # remove the icon now: stop() only posts a message, and we exit right after
+                self.tray.visible = False
+                self.tray.stop()
+            except Exception:
+                pass
         self.destroyed = True
         try:
             self.root.destroy()
@@ -402,16 +530,19 @@ class CatUI:
         v = {
             "smash": tk.BooleanVar(value=cfg["smash_enabled"]),
             "auto": tk.BooleanVar(value=cfg["auto_correct"]),
+            "british": tk.BooleanVar(value=cfg.get("british_spelling", False)),
             "slm": tk.BooleanVar(value=cfg["slm"]["enabled"]),
             "learn": tk.BooleanVar(value=cfg.get("learn", {}).get("enabled", True)),
             "sounds": tk.BooleanVar(value=cfg["sounds"]),
             "startup": tk.BooleanVar(value=startup_enabled()),
             "blink": tk.BooleanVar(value=cfg["ui"].get("blink", True)),
+            "show_cat": tk.BooleanVar(value=not self.tucked),
             "min_keys": tk.IntVar(value=cfg["smash"]["min_keys"]),
             "min_held": tk.IntVar(value=cfg["smash"]["min_held"]),
             "window_ms": tk.IntVar(value=cfg["smash"]["window_ms"]),
             "size": tk.IntVar(value=cfg["ui"]["size"]),
         }
+        self.settings_vars = v
         thr = cfg.get("modes", {}).get("auto", {}).get("threshold", 0.97)
         strict = tk.StringVar(value=min(STRICTNESS, key=lambda k: abs(STRICTNESS[k] - thr)))
 
@@ -423,6 +554,8 @@ class CatUI:
         row.pack(fill="x", **pad)
         ttk.Label(row, text="Auto-correct strictness").pack(side="left")
         ttk.Combobox(row, textvariable=strict, values=list(STRICTNESS), state="readonly", width=18).pack(side="right")
+        ttk.Checkbutton(f1, text="British spelling for fixes (colour, centre, realise)",
+                        variable=v["british"]).pack(anchor="w", **pad)
         ttk.Checkbutton(f1, text="Use the small AI model (better fixes, ~0.3 s)", variable=v["slm"]).pack(anchor="w", **pad)
         ttk.Checkbutton(f1, text="Learn names and player ids I type in several messages",
                         variable=v["learn"]).pack(anchor="w", **pad)
@@ -448,6 +581,9 @@ class CatUI:
         row.pack(fill="x", **pad)
         ttk.Label(row, text="Size").pack(side="left")
         ttk.Scale(row, from_=100, to=360, variable=v["size"], orient="horizontal", length=180).pack(side="right")
+        if self.tray:
+            ttk.Checkbutton(f3, text="Show the cat (off: only the tray icon, under ^ hidden icons)",
+                            variable=v["show_cat"]).pack(anchor="w", **pad)
         ttk.Checkbutton(f3, text="Blink now and then", variable=v["blink"]).pack(anchor="w", **pad)
         ttk.Checkbutton(f3, text="Sounds", variable=v["sounds"]).pack(anchor="w", **pad)
         ttk.Checkbutton(f3, text="Start with Windows", variable=v["startup"]).pack(anchor="w", **pad)
@@ -462,6 +598,7 @@ class CatUI:
             try:
                 cfg["smash_enabled"] = v["smash"].get()
                 cfg["auto_correct"] = v["auto"].get()
+                cfg["british_spelling"] = v["british"].get()
                 cfg["sounds"] = v["sounds"].get()
                 slm_on = v["slm"].get() and not cfg["slm"]["enabled"]
                 cfg["slm"]["enabled"] = v["slm"].get()
@@ -482,6 +619,8 @@ class CatUI:
                 self.app.apply_settings(cfg)
             if size_changed:
                 self._build(keep_corner=True)
+            if self.tray and v["show_cat"].get() == self.tucked:
+                self.toggle_tucked()
             if slm_on and self.app and self.app._slm is None:
                 messagebox.showinfo(APP_NAME, "Close and reopen SmashCat to load the AI model.", parent=w)
             w.destroy()
@@ -489,8 +628,14 @@ class CatUI:
         ttk.Button(row, text="Save", command=save).pack(side="right")
         ttk.Button(row, text="Cancel", command=w.destroy).pack(side="right", padx=6)
         w.update_idletasks()
-        w.geometry(f"+{max(0, self.root.winfo_x() - w.winfo_width() // 2)}+"
-                   f"{max(0, self.root.winfo_y() - w.winfo_height() // 3)}")
+        # next to the cat, but always fully on screen (the cat sits on the taskbar,
+        # so "above the cat" used to push the Save button off the bottom)
+        l, t, r, b = work_area()
+        ww, wh = w.winfo_width(), w.winfo_height()
+        title = int(32 * self.dpi)
+        x = min(max(l, self.root.winfo_x() - ww // 2), r - ww - int(8 * self.dpi))
+        y = min(max(t, self.root.winfo_y() - wh // 3), b - wh - title - int(8 * self.dpi))
+        w.geometry(f"+{max(l, x)}+{max(t, y)}")
         w.focus_force()
 
 def main():

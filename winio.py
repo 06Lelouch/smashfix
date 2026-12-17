@@ -322,6 +322,22 @@ user32.GetWindowLongW.argtypes = (wt.HWND, ctypes.c_int)
 user32.GetWindowLongW.restype = wt.LONG
 
 
+SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+                 "TopLevelWindowForOverflowXamlIsland", "Progman", "WorkerW"}
+
+
+def is_shell_or_own(hwnd):
+    """Taskbar, tray overflow, desktop, or a window of this process (e.g. the tray
+    menu): never the text box the user wants fixed."""
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == os.getpid():
+        return True
+    cls = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, cls, 64)
+    return cls.value in SHELL_CLASSES
+
+
 def is_fullscreen(hwnd):
     """True for borderless windows covering the whole monitor (games, F11)."""
     if not hwnd:

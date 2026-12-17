@@ -9,7 +9,7 @@ import sys
 import time
 
 from corrector import WORD_RE, Corrector
-from keyboard_model import LETTERS, key_distance
+from keyboard_model import LETTERS, key_distance, swap_class
 
 CLEAN_MODERN = """\
 I installed pytorch and ollama on my new laptop yesterday.
@@ -186,6 +186,43 @@ def eval_garbled(c, sents, mode, seed=7):
     return st, ex_wrong, ex_dmg
 
 
+def eval_swaps(c, sents, mode, seed=11):
+    """One word per sentence gets two neighbouring letters swapped, at a random
+    position (so every hand/finger class shows up, not just the likely ones)."""
+    rnd = random.Random(seed)
+    st = {k: [0, 0, 0] for k in ("cross", "hand", "finger", "real word")}  # n, fixed, wrong
+    damaged, ex_wrong, ex_missed = 0, [], []
+    for s in sents:
+        ms = [m for m in WORD_RE.finditer(s) if m.group().isalpha() and m.group().islower() and len(m.group()) >= 2]
+        rnd.shuffle(ms)
+        for m in ms:
+            w = m.group()
+            pos = [i for i in range(len(w) - 1) if w[i] != w[i + 1]]
+            if pos:
+                break
+        else:
+            continue
+        i = rnd.choice(pos)
+        g = w[:i] + w[i + 1] + w[i] + w[i + 2:]
+        text = s[:m.start()] + g + s[m.end():]
+        _, _, infos = c.correct(text, mode, prefix_last=False)
+        keys = [swap_class(w[i], w[i + 1])] + (["real word"] if c.lm.known(g) else [])
+        for info in infos:
+            if info.start != m.start():
+                damaged += info.changed
+                continue
+            out = (info.replacement if info.changed else info.text).lower()
+            for k in keys:
+                st[k][0] += 1
+                st[k][1] += out == w
+                st[k][2] += info.changed and out != w
+            if info.changed and out != w:
+                ex_wrong.append(f"{g}->{out} (want {w})")
+            elif out != w:
+                ex_missed.append(f"{g} ({w})")
+    return st, damaged, ex_wrong, ex_missed
+
+
 def report(c, modern, books, label=""):
     res = {}
     for mode in ("smash", "auto"):
@@ -193,12 +230,19 @@ def report(c, modern, books, label=""):
         cb, tb, exb = eval_clean(c, books, mode)
         cn, tn, exn = eval_clean(c, CLEAN_NAMES, mode)
         st, exw, exd = eval_garbled(c, modern + books, mode)
-        res[mode] = (cm, cb, cn, st)
+        sw, sw_dmg, sw_wrong, sw_missed = eval_swaps(c, modern + books, mode)
+        res[mode] = (cm, cb, cn, st, sw)
         g = max(1, st["garbled"])
         print(f"{label}[{mode:5}] clean FP: modern {cm}/{tm}  books {cb}/{tb}  names {cn}/{tn} | garbled: "
               f"fixed {st['fixed']}/{g} ({100*st['fixed']/g:.0f}%) wrong {st['wrong']} "
               f"| clean-in-garbled damaged {st['damaged']}/{st['clean']}")
+        print(f"{label}[{mode:5}] swaps fixed: " + "  ".join(f"{k} {f}/{n}" for k, (n, f, _) in sw.items())
+              + f" | wrong {sum(v[2] for k, v in sw.items() if k != 'real word')} | other words damaged {sw_dmg}")
         if not label:
+            if sw_wrong:
+                print("    swap wrong fixes:", "; ".join(sw_wrong[:20]))
+            if "--missed" in sys.argv and sw_missed:
+                print("    swaps missed:", "; ".join(sw_missed[:60]))
             if exn:
                 print("    name FPs:", "; ".join(exn[:25]))
             if exm or exb:

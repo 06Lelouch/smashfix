@@ -5,9 +5,13 @@ rather miss a fix than make a wrong one.
 
 ## SmashCat: the desktop app
 
-Run **`dist\SmashCat\SmashCat.exe`** (or the `SmashCat.lnk` shortcut in this
-folder). A cat sits above your taskbar. It is only an icon: everything happens
-in your text box, and details go to the log (right-click > Open log).
+**Download:** get `SmashCat-win64.zip` from this repository's
+[Releases](../../releases), unzip it anywhere, and run `SmashCat.exe`
+(Windows 10/11, 64-bit, US QWERTY keyboard). If you build it yourself, it is
+`dist\SmashCat\SmashCat.exe`.
+
+A cat sits above your taskbar. It is only an icon: everything happens in your
+text box, and details go to the log (right-click > Open log).
 
 | The cat… | means… |
 |---|---|
@@ -18,11 +22,18 @@ in your text box, and details go to the log (right-click > Open log).
 
 - **Drag** it anywhere; it remembers where.
 - **Double-click** it to pause or resume.
-- **Right-click** it for Pause / Resume, Fix text box now, Settings, Open log
-  and Close.
+- **Right-click** it for Pause / Resume, Fix text box now, Auto-correct while
+  typing (on/off), Settings, Open log, Hide cat and Close.
+- **Tray icon.** SmashCat also has a cat icon in the notification area (Windows
+  puts it under the ^ *hidden icons* arrow; drag it onto the taskbar to keep it
+  in view). Left-click it to hide or show the cat; right-click it for the same
+  menu. With the cat hidden (*Hide cat*, or Settings > *Show the cat*),
+  SmashCat keeps running from the tray icon alone, and stays hidden after a
+  restart. The icon fades while paused.
 - **Settings** covers: smash on/off, auto-correct on/off and how strict it is,
-  the AI model, learning names, smash sensitivity, cat size, blinking, sounds,
-  and starting with Windows. *Learned...* opens what it has learned.
+  British or American spelling, the AI model, learning names, smash
+  sensitivity, cat size, blinking, sounds, and starting with Windows.
+  *Learned...* opens what it has learned.
 - It hides itself while a full-screen app or game is in front.
 - Your settings, word list and log are kept in `%APPDATA%\SmashCat`.
 
@@ -120,8 +131,44 @@ If fast typing triggers it, do the opposite.
 
 - **Typo model** (`keyboard_model.py`). Uses QWERTY key positions. Hitting a
   neighbouring key is cheap (the cost grows with distance squared), and so are
-  an extra key next to the one you meant, a doubled letter, a missing letter
-  and swapped letters.
+  an extra key next to the one you meant, a doubled letter and a missing letter.
+- **Swapped letters** (`teh`, `fro`, `os` for `so`) are priced by how the two
+  keys are typed:
+
+  | The two letters are typed by… | Example | Cost (nats) | vs. cross-hand |
+  |---|---|---|---|
+  | different hands: the hands race each other | `os`, `teh` | 2.45 | — |
+  | one hand, two fingers rolling | `nwe` for `new` | 3.3 | ~2.3× rarer |
+  | the same finger, which has to travel key to key | `de` for `ed` | 5.0 | ~13× rarer |
+
+  In English text 54% of neighbouring letter pairs are cross-hand, 39% same
+  hand and 7% same finger. The costs assume about three quarters of real swaps
+  are cross-hand (76%, from a skilled-typist simulation in a Cognitive Science
+  Society paper; no observed breakdown was available), and average out to the
+  old flat 2.8.
+  - Only letters next to each other in the word swap. `elampxe` is not a slip,
+    and `rof` is fixed because r and f are neighbouring keys, not as a swap.
+    A wider swap would also open pairs like `was`/`saw`.
+  - Very common words are otherwise never searched, but they are checked for
+    one swap into another common word (`os` → `so`, `form` → `from`, `on` →
+    `no`). Those changes keep half the usual common-word protection: only one
+    or two candidates are looked at, so the guard can be lower. A quarter made
+    the first wrong fix in testing, half made none.
+- **British or American spelling** (`spelling.py`, Settings > *British
+  spelling for fixes*; American by default).
+  - A correctly spelled word is never changed into its other spelling, in
+    either setting: `colour` and `color`, `centre` and `center`, `analysed` and
+    `analyzed` all stay as typed. So does any other `-re`/`-er` pair.
+  - Typo fixes come out in the chosen spelling: `favourit` → `favourite` or
+    `favorite`, `theatr` → `theatre` or `theater`, `organsie` → `organise` or
+    `organize`. Both spellings' evidence counts for the chosen one. Before,
+    they split the vote (`colpur`: colour 51%, color 48%) and nothing was fixed.
+  - British words are scored with their American twin's statistics, because
+    the word data is mostly American.
+  - 328 unambiguous pairs are mapped (-our, -re, -ise, -yse, doubled l,
+    ae/oe, defence, grey…). Pairs where one form is also a different word
+    (`meter`, `tire`, `check`, `program`, `story`, `draft`, `dialog`) are only
+    kept apart, never mapped, so a parking meter never becomes a parking metre.
 - **Language model** (`lm.py`). Word and word-pair counts from Google's web
   data (Norvig's lists), plus a letter-pattern model that judges how word-like
   an unknown token is.
@@ -159,14 +206,37 @@ Measured with `eval.py`. The test sets:
 - 60 sentences from books;
 - 28 gaming-chat lines full of player ids;
 - the modern and book sentences with keyboard-style garbling (about 1 in 5
-  letters hits a neighbouring key).
+  letters hits a neighbouring key);
+- the same sentences with one word's neighbouring letters swapped, at a random
+  position, so every hand/finger class appears.
 
 | Mode (with SLM) | Wrong fixes on clean modern · books · names | Garbled words fixed | Wrong fixes on garbled |
 |---|---|---|---|
 | auto, before name handling | 0 · 0 · 1 / 133 | 67% | 17 |
-| **auto, now** | **0 · 0 · 1 / 133** | **65%** | **18** |
+| **auto, now** | **0 · 0 · 1 / 133** | **66%** | **18** |
 | smash, before name handling | 1 · 1 · 8 / 133 | 75% | 41 |
-| **smash, now** | **0 · 1 · 3 / 133** | **73%** | **27** |
+| **smash, now** | **0 · 0 · 3 / 133** | **74%** | **28** |
+
+The spelling list removed the last book false positive (`paralysed` →
+`paralyzed`). The 18th auto "wrong fix" is `tjmiurs` → `tumors` for a book
+that spells it `tumours`: American spelling is the default. British spelling
+gives the same totals, apart from `sbaer` → `sabre` for a book that writes
+`saber`.
+
+Swapped letters, before and after the hand-aware costs and the common-word
+check (with SLM):
+
+| | Smash before | Smash now | Auto before | Auto now |
+|---|---|---|---|---|
+| one swapped word per sentence, fixed (115) | 105 | 105 | 91 | 93 |
+| … of which the swap made another real word (60) | 53 | 55 | 40 | 43 |
+| a common word swapped into another common word (`os`/`so`, `on`/`no`, `form`/`from`; 151 book sentences) | 58 | 101 | 17 | 67 |
+| wrong fixes / new changes to clean text | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+Without the AI model, the swap set gains 6 cross-hand fixes in smash mode but
+makes 2 more wrong fixes of 305 (`innre` → `one`, `prnicess` → `process`):
+the word statistics already preferred those wrong words at 75–79%, and
+pricing same-hand swaps higher tipped them over.
 
 The remaining name changes (`kaisa`, `hiko`, `sinatraa`) are one or two key
 slips from a common word. Rewind or the repetition learning handles those.
@@ -224,6 +294,7 @@ the model near-instant.
 | `eval.py`, `tests.py` | accuracy measurement and offline tests |
 | `config.json` | every threshold, hotkey and app list |
 | `memory.py` | learning: keep bias with shrinking steps, hashed repetition counts, rewind |
+| `spelling.py` | British/American spelling pairs: kept apart, and fixes in the chosen spelling |
 | `user_words.txt` | your own list of words never to correct (one per line) |
 | `word_bias.json`, `learn_pending.json` | what it has learned (per user, created on first use) |
 
@@ -234,3 +305,4 @@ the model near-instant.
   Google Web Trillion Word Corpus.
 - AI model: [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M)
   by Hugging Face, Apache 2.0 licence. The packaged exe includes it.
+- Tray icon: [pystray](https://github.com/moses-palmer/pystray), LGPL 3.0.

@@ -30,6 +30,23 @@ TYPED_INDEX = {c: i for i, c in enumerate(TYPED_ALPHABET)}
 PAD = 26  # padding code in the intended-word matrix
 BIG = 1e4
 
+# Touch-typing finger per key: 0-3 = left pinky..index, 4-7 = right index..pinky.
+_FINGERS = {0: "`1qaz", 1: "2wsx", 2: "3edc", 3: "45rtfgvb",
+            4: "67yuhjnm", 5: "8ik,", 6: "9ol.", 7: "0-=p[]\\;'/"}
+FINGER = {k: f for f, keys in _FINGERS.items() for k in keys}
+
+
+def swap_class(a: str, b: str) -> str:
+    """How two neighbouring letters are typed, which decides how easily they
+    come out swapped: 'cross' (different hands), 'hand' (same hand, different
+    fingers) or 'finger' (same finger)."""
+    fa, fb = FINGER.get(base_key(a)), FINGER.get(base_key(b))
+    if fa is None or fb is None:
+        return "hand"
+    if fa == fb:
+        return "finger"
+    return "hand" if (fa < 4) == (fb < 4) else "cross"
+
 
 def base_key(ch: str) -> str:
     ch = ch.lower()
@@ -71,7 +88,13 @@ class CostModel:
         ins_max=5.0,
         del_base=4.0,       # intended char missing
         del_double=2.2,     # missing one of a doubled letter ("ocur" -> "occur")
-        trans=2.8,          # swapped adjacent chars
+        # Swapped neighbouring letters ("teh"), priced by how the two keys are typed.
+        # Only letters next to each other in the word: "elampxe" is not a slip.
+        # English letter pairs: 54% cross-hand, 39% same hand, 7% same finger. If ~3/4 of
+        # real swaps are cross-hand and the old flat 2.8 is kept as the average:
+        trans_cross=2.45,   # the two hands race each other: commonest per pair ("os", "teh")
+        trans_hand=3.3,     # one hand, two fingers rolling ("nwe" for "new"): ~2.3x rarer
+        trans_finger=5.0,   # one finger must travel key to key ("de" for "ed"): a planning slip, ~13x rarer
     )
 
     def __init__(self, params=None):
@@ -89,6 +112,9 @@ class CostModel:
                     d = key_distance(tc, wc)
                     sub[ti, wi] = min(p["sub_max"], p["sub_a"] + p["sub_b"] * d * d)
         self.sub = sub  # [typed index, intended code] ; col PAD = BIG
+
+    def trans_cost(self, a: str, b: str) -> float:
+        return self.p["trans_" + swap_class(a, b)]
 
     def ins_costs(self, typed: str):
         """Cost of each typed char being an *extra* keystroke."""

@@ -5,3 +5,4 @@ pillow==13.0.0
 torch==2.16.0+cpu
 transformers==5.27.1
 huggingface_hub==2.7.0
+pystray==0.19.5

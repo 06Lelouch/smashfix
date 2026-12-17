@@ -118,6 +118,44 @@ for s in ("i think we skdhfkjasdf it", "skdhfkjasdf", "ok dfghj"):
         got = c.correct(s, mode, prefix_last=False)[0]
         check(f"{mode} leaves mash alone: {s!r}", got == s, got)
 
+# swapped letters: priced by how the two keys are typed, adjacent letters only
+from keyboard_model import swap_class
+check("swap classes: os cross-hand, we same hand, ed same finger",
+      [swap_class(*p) for p in ("os", "we", "ed")] == ["cross", "hand", "finger"])
+check("cross-hand swap cheapest, same finger dearest",
+      c.cm.trans_cost("o", "s") < c.cm.trans_cost("w", "e") < c.cm.trans_cost("e", "d"))
+for src, want in {"im hungry, os i need food": "im hungry, so i need food", "it was os good": "it was so good",
+                  "fro example": "for example"}.items():
+    got = c.correct(src, "smash", prefix_last=False)[0]
+    check(f"smash fixes swap {src!r}", got == want, got)
+for s in ("what os do you use", "the city centre is busy", "i filed the report", "i won the game", "fill out the form"):
+    for mode in ("smash", "auto"):
+        got = c.correct(s, mode, prefix_last=False)[0]
+        check(f"{mode} keeps real word: {s!r}", got == s, got)
+
+# British / American spelling: fixes come out in the chosen one, neither is ever "corrected"
+spelling_cases = {
+    False: {"my favourit song": "my favorite song", "the theatr was full": "the theater was full"},
+    True: {"my favourit song": "my favourite song", "the theatr was full": "the theatre was full",
+           "we need to organsie this": "we need to organise this"},
+}
+for british, cases in spelling_cases.items():
+    c.british = british
+    name = "british" if british else "american"
+    for src, want in cases.items():
+        got = c.correct(src, "smash", prefix_last=False)[0]
+        check(f"{name}: smash fixes {src!r} into {want.split()[-2] if src.endswith('song') else want!r}", got == want, got)
+    for s in ("i love this colour", "i love this color", "we analysed the results", "he was paralysed",
+              "a parking meter", "check the tire pressure", "the program crashed", "walk towards the door"):
+        for mode in ("smash", "auto"):
+            got = c.correct(s, mode, prefix_last=False)[0]
+            check(f"{name} {mode} keeps {s!r}", got == s, got)
+c.british = False
+app.apply_settings({**app.cfg, "british_spelling": True})
+check("British spelling setting reaches the engine", c.british is True)
+app.apply_settings({**app.cfg, "british_spelling": False})
+check("... and switches back", c.british is False)
+
 # ------------------------------------------------------------------- memory
 mem = WordMemory(os.path.join(TMP, "mem.json"), repeats=3)
 r = [mem.observe(["idolcon"]) for _ in range(3)]

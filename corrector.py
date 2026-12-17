@@ -17,6 +17,7 @@ import numpy as np
 
 from keyboard_model import BIG, PAD, TYPED_INDEX, CostModel, base_key
 from lm import MAXLEN, LanguageModel
+from spelling import Spelling
 
 WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[';\[][A-Za-z0-9]+)*")
 CODEY_RE = re.compile(r"[@/\\_=<>#$%&*+`~|{}^]|://|[A-Za-z0-9]\.[A-Za-z0-9]")
@@ -41,7 +42,8 @@ ENGINE_DEFAULTS = dict(
     protect_names=True,   # capitalised words mid-sentence are left alone
     common_lo=11.0,       # unigram cost at/below which a real word is fully protected
     common_hi=16.0,       # ... above which it gets no extra protection
-    skip_common=10.0,     # don't even search alternatives for words this common (speed)
+    skip_common=10.0,     # words this common are only checked for swapped letters (os -> so)
+    swap_common=True,     # ... and not even that when False
     names_bonus=3.0,      # in chat apps full of player ids, changing an unknown or rare word costs this much more
     # edit budget: a fix may cost at most budget_base + budget_per_char * len(typed) in
     # keyboard-typo cost. Blocks 0 of 1506 real typo fixes in eval.py, but stops
@@ -53,11 +55,14 @@ ENGINE_DEFAULTS = dict(
 MODE_DEFAULTS = {
     # Tuned with eval.py (clean modern text + book text must stay untouched).
     # explicit trigger (keyboard smash / hotkey): user asked for fixes
+    # swap_protect: share of common_penalty kept when a very common word is one letter
+    # swap from another ("os" -> "so"). Only those one or two candidates are looked
+    # at, so the guard can be lower. 0.25 made the first wrong fix, 0.5 none.
     "smash": dict(threshold=0.80, common_penalty=6.0, change_penalty=0.5,
-                  oov_base=6.0, char_scale=0.6),
+                  oov_base=6.0, char_scale=0.6, swap_protect=0.5),
     # background auto-correct while typing: false positives are very bad
     "auto": dict(threshold=0.97, common_penalty=8.0, change_penalty=1.5,
-                 oov_base=6.0, char_scale=0.75),
+                 oov_base=6.0, char_scale=0.75, swap_protect=0.5),
 }
 
 
@@ -102,6 +107,8 @@ class Corrector:
         self._gen = lru_cache(maxsize=20000)(self._generate)
         self.slm = None  # optional reranker, see slm.py
         self.bias = {}   # word -> learned keep bias in nats (memory.WordBias.values)
+        self.spell = Spelling(self.lm.vocab_index)
+        self.british = False  # spelling of fixes: colour/centre/realise, or color/center/realize
 
     # ----------------------------------------------------------- candidates
     def _generate(self, typed: str, prefix: bool):
@@ -125,7 +132,6 @@ class Corrector:
         N = rows.size
         ins = self.cm.ins_costs(typed)
         sub = self.cm.sub
-        trans = self.cm.p["trans"]
         letter = [ti if ti < 26 else -1 for ti in t_idx]
 
         D = np.full((L + 1, M + 1, N), BIG, dtype=np.float32)
@@ -134,6 +140,7 @@ class Corrector:
             D[0, j] = D[0, j - 1] + DEL[:, j - 1]
         for i in range(1, L + 1):
             subrow = sub[t_idx[i - 1]]
+            trans = self.cm.trans_cost(typed[i - 2], typed[i - 1]) if i >= 2 else BIG
             jlo, jhi = max(0, i - band), min(M, i + band)
             if jlo == 0:
                 D[i, 0] = D[i - 1, 0] + ins[i - 1]
@@ -171,6 +178,30 @@ class Corrector:
                 continue
             out.append((self.lm.vocab[rows[t]], float(full[t]), bool(completed[t])))
         return out
+
+    def _swaps(self, typed: str):
+        """Vocabulary words one swap of neighbouring letters away ("os" -> "so").
+        The only search done for very common words: they are typed on purpose
+        far more often than not, so nothing looser is worth the risk."""
+        out = []
+        for i in range(len(typed) - 1):
+            a, b = typed[i], typed[i + 1]
+            if a == b or not (a.isalpha() and b.isalpha()):
+                continue
+            w = typed[:i] + b + a + typed[i + 2:]
+            if w in self.lm.vocab_index:
+                out.append((w, self.cm.trans_cost(a, b), False))
+        return out
+
+    def _spelling_variant(self, typed: str, word: str) -> bool:
+        """British vs American spelling (colour/color, metre/meter): a choice, not a
+        typo, whichever spelling the user picked. Beyond the word list, any -re/-er
+        pair counts, but only when what was typed is itself a word: "numbre" is a
+        swap typo."""
+        if self.spell.is_twin(typed, word):
+            return True
+        return (len(typed) >= 5 and typed[:-2] == word[:-2]
+                and {typed[-2:], word[-2:]} == {"re", "er"} and typed in self.lm.vocab_index)
 
     # ------------------------------------------------------------- analysis
     def _protected(self, text, start, end, sentence_initial):
@@ -233,26 +264,40 @@ class Corrector:
             keep_cost = 0.0 if known else (mp.get("oov_base", e["oov_base"])
                                            + mp.get("char_scale", e["char_scale"]) * self.lm.char_nll(low))
             # candidate: (word, emit_cost, lm_word or None, is_keep, completed, oov_lm_part_of_emit)
-            ctx_word = low if known else None
+            lmw = self.spell.lm_word(low)  # "colour" is scored as "color": the data is mostly American
+            ctx_word = lmw if known else None
             if "'" in low and low.replace("'", "").isalpha():
                 keep_cost, ctx_word = 0.0, CONTRACTION_CTX.get(low.rsplit("'", 1)[1])
             cands = [(low, keep_cost, ctx_word, True, False, keep_cost)]
-            very_common = known and not in_prog and self.lm.ucost(low) < e["skip_common"]
-            if not info.protected and not very_common:
+            very_common = known and not in_prog and self.lm.ucost(lmw) < e["skip_common"]
+            if not info.protected and (not very_common or e["swap_common"]):
                 typed = "".join(base_key(c) for c in low)
                 prot = 0.0
                 if known:
-                    u = self.lm.ucost(low)
+                    u = self.lm.ucost(lmw)
                     frac = (e["common_hi"] - u) / (e["common_hi"] - e["common_lo"])
                     prot = mp["common_penalty"] * min(1.0, max(0.0, frac))
+                    if very_common:
+                        prot *= mp.get("swap_protect", 1.0)
                 budget = e["budget_base"] + e["budget_per_char"] * len(low)
                 learned = self.bias.get(low, 0.0)  # + after rewinds, slightly - after accepted fixes
-                if names and (not known or self.lm.ucost(low) >= e["common_hi"]):
+                if names and (not known or self.lm.ucost(lmw) >= e["common_hi"]):
                     learned += e["names_bonus"]  # unknown or rare word in a chat app: likely a name
-                for w, ch, comp in self._gen(typed, in_prog):
-                    if w == low or ch > budget:
+                gen = self._swaps(typed) if very_common else self._gen(typed, in_prog)
+                fixes = {}
+                for w, ch, comp in gen:
+                    if w == low or ch > budget or self._spelling_variant(low, w):
                         continue
-                    cands.append((w, ch + prot + mp["change_penalty"] + learned, w, False, comp, 0.0))
+                    out = self.spell.prefer(w, self.british)  # the user's spelling of that word
+                    if out == low:
+                        continue
+                    cost = ch + prot + mp["change_penalty"] + learned
+                    if out in fixes:  # both spellings were candidates: their evidence adds up
+                        old = fixes[out]
+                        comp = old[4] if old[1] <= cost else comp
+                        cost = -float(np.logaddexp(-old[1], -cost))
+                    fixes[out] = (out, cost, self.spell.lm_word(out), False, comp, 0.0)
+                cands += fixes.values()
             ctx = "<s>" if initial else (None if n == 0 else "prev")
             nodes.append((cands, ctx))
             infos.append(info)
