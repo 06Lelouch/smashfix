@@ -1,0 +1,71 @@
+{
+  "smash_enabled": true,
+  "auto_correct": true,
+  "dry_run": false,
+  "debug": false,
+  "sounds": true,
+  "max_chars": 4000,
+  "hotkeys": {
+    "fix": "ctrl+alt+f11",
+    "toggle": "ctrl+alt+f12",
+    "quit": "ctrl+alt+shift+f12",
+    "rewind": "ctrl+alt+z"
+  },
+  "learn": {
+    "enabled": true,
+    "repeats": 3,
+    "min_context": 2,
+    "undo_s": 10,
+    "history_minutes": 30,
+    "accept_after_s": 120
+  },
+  "name_heavy_apps": [
+    "discord.exe", "steam.exe", "steamwebhelper.exe", "battle.net.exe", "epicgameslauncher.exe",
+    "riotclientux.exe", "leagueclientux.exe", "ts3client_win64.exe", "teamspeak.exe", "guilded.exe"
+  ],
+  "smash": {
+    "window_ms": 150,
+    "min_keys": 5,
+    "min_held": 3,
+    "chain_gap_ms": 50,
+    "max_spread": 8.0,
+    "quiet_ms": 120
+  },
+  "auto": {
+    "min_right_context": 1,
+    "max_right_context": 3,
+    "pause_ms": 900,
+    "window_words": 12,
+    "undo_ms": 4000
+  },
+  "blocked_apps": [
+    "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe",
+    "openconsole.exe", "mintty.exe", "putty.exe", "wezterm-gui.exe", "alacritty.exe",
+    "excel.exe", "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe"
+  ],
+  "auto_blocked_apps": [
+    "code.exe", "cursor.exe", "windsurf.exe", "devenv.exe", "idea64.exe", "pycharm64.exe",
+    "webstorm64.exe", "rider64.exe", "clion64.exe", "goland64.exe", "sublime_text.exe",
+    "notepad++.exe"
+  ],
+  "skip_fullscreen": true,
+  "ui": {
+    "size": 170,
+    "x": null,
+    "y": null,
+    "blink": true
+  },
+  "user_words_file": "user_words.txt",
+  "engine": {},
+  "modes": {},
+  "slm": {
+    "enabled": true,
+    "model": "HuggingFaceTB/SmolLM2-135M",
+    "device": "auto",
+    "modes": ["smash", "auto"],
+    "weight": 1.0,
+    "beam": 24,
+    "per_token": 3,
+    "context_tau": 1.5
+  }
+}

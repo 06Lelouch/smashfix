@@ -1,0 +1,19 @@
+# environment and build output (rebuilt per machine; the exe goes in a GitHub Release)
+.venv/
+build/
+dist/
+__pycache__/
+*.pyc
+SmashCat.spec
+
+# private: the log contains text you typed
+smashfix.log
+selftest.txt
+word_bias.json
+learn_pending.json
+
+# regenerated from data/count_*.txt on first run
+data/lm_cache.pkl
+
+# only works on this PC
+*.lnk
